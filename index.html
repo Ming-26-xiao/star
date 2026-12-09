@@ -503,7 +503,6 @@ const STAR_DATA = {"stars":[["32349",101.287,-16.716,-1.44,0.01,"Sirius","α","C
 
     function pushBody(name, type, ra, dec, mag, color, sub, desc){
       const h = raDecToAltAz(ra, dec, state.lat, lst);
-      if(h.alt < -3) return;
       out.push({ id:type+':'+name, type, name, sub, ra, dec, mag, color,
                  alt:h.alt, az:h.az, desc });
     }
@@ -533,7 +532,6 @@ const STAR_DATA = {"stars":[["32349",101.287,-16.716,-1.44,0.01,"Sirius","α","C
     for(let i=0;i<stars.length;i++){
       const s = stars[i]; // [hip,ra,dec,mag,bv,en,bayer,con,cn]
       const h = raDecToAltAz(s[1], s[2], state.lat, lst);
-      if(h.alt < -3) continue;
       const con = s[7], cnCon = conCN[con] || con;
       let name = s[8] || (s[6] ? (cnCon+' '+s[6]) : ('HIP '+s[0]));
       let sub = s[5] || (s[6] ? (s[6]+' '+con) : '恒星');
@@ -635,21 +633,24 @@ const STAR_DATA = {"stars":[["32349",101.287,-16.716,-1.44,0.01,"Sirius","α","C
     const visibleLabels = [];
     for(let i=0;i<objs.length;i++){
       const o = objs[i];
+      const below = o.alt < 0;
+      if(state.ar && below) continue;
       const p = project(o, cam);
       if(!p) continue;
       if(o.type === 'star'){
         const r = clamp(3.4 - (o.mag+1.5)*0.42, 0.55, 3.4);
         const alpha = clamp(0.95 - o.mag*0.09, 0.32, 0.95);
-        ctx.globalAlpha = alpha;
+        ctx.globalAlpha = alpha * (below ? 0.22 : 1);
         ctx.fillStyle = o.color;
         ctx.beginPath();
         ctx.arc(p.x, p.y, r, 0, Math.PI*2);
         ctx.fill();
         ctx.globalAlpha = 1;
-        if(o.name && o.mag <= 2.6) visibleLabels.push({o,p,r});
+        if(!below && o.name && o.mag <= 2.6) visibleLabels.push({o,p,r});
       } else {
-        drawBody(o, p);
-        visibleLabels.push({o,p,r:5});
+        if(below && o.type === 'sun') continue;
+        drawBody(o, p, below ? 0.22 : 1);
+        if(!below) visibleLabels.push({o,p,r:5});
       }
     }
 
@@ -684,19 +685,21 @@ const STAR_DATA = {"stars":[["32349",101.287,-16.716,-1.44,0.01,"Sirius","α","C
     state.dirty = false;
   }
 
-  function drawBody(o, p){
+  function drawBody(o, p, dim){
+    dim = (dim == null) ? 1 : dim;
     const big = o.type==='sun'||o.type==='moon';
     const r = big ? 9 : 4;
     const glow = ctx.createRadialGradient(p.x,p.y,0,p.x,p.y,r*3.4);
     glow.addColorStop(0, o.color);
     glow.addColorStop(0.35, o.color);
     glow.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.globalAlpha = big ? 0.85 : 0.55;
+    ctx.globalAlpha = (big ? 0.85 : 0.55) * dim;
     ctx.fillStyle = glow;
     ctx.beginPath(); ctx.arc(p.x,p.y,r*3.4,0,Math.PI*2); ctx.fill();
-    ctx.globalAlpha = 1;
+    ctx.globalAlpha = dim;
     ctx.fillStyle = o.color;
     ctx.beginPath(); ctx.arc(p.x,p.y,r,0,Math.PI*2); ctx.fill();
+    ctx.globalAlpha = 1;
   }
 
   function drawHorizon(cam){
@@ -916,7 +919,7 @@ const STAR_DATA = {"stars":[["32349",101.287,-16.716,-1.44,0.01,"Sirius","α","C
       const btn = document.getElementById('btnPoint');
       btn.textContent = '指向中';
       btn.classList.add('on');
-      toast('手机竖起看到的是地平线，后仰即可看到更高天空；双指可缩放视野');
+      toast('后仰手机可见更高天空；地平线以下星体以暗色显示，双指可缩放');
     }catch(err){
       stopOrient();
       toast('无法开启方向传感器');
@@ -976,6 +979,7 @@ const STAR_DATA = {"stars":[["32349",101.287,-16.716,-1.44,0.01,"Sirius","α","C
     let best=null, bestScore=1e9;
     for(let i=0;i<state.objects.length;i++){
       const o = state.objects[i];
+      if(o.alt < 0) continue;
       const p = project(o, cam);
       if(!p) continue;
       const dist = Math.hypot(p.x-x, p.y-y);
@@ -1168,7 +1172,7 @@ const STAR_DATA = {"stars":[["32349",101.287,-16.716,-1.44,0.01,"Sirius","α","C
     const list = [];
     for(let i=0;i<state.objects.length;i++){
       const o = state.objects[i];
-      if(o.type==='sun') continue;
+      if(o.type==='sun' || o.alt < 0) continue;
       const p = project(o, cam);
       if(!p) continue;
       if(p.x < -20 || p.x > W+20 || p.y < -20 || p.y > H+20) continue;
