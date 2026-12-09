@@ -372,6 +372,7 @@ const STAR_DATA = {"stars":[["32349",101.287,-16.716,-1.44,0.01,"Sirius","α","C
     viewAz: 180, viewAlt: 35, roll: 0, fov: 72,
     azOffset: 0, altOffset: 0,
     pointing: false, sensorOK: false, sensorAligned: false,
+    sensorHeading: 180, sensorBeta: 90, sensorGamma: 0,
     ar: false, stream: null,
     planetView: false, planetSel: '木星', planetDemo: false,
     planetT: new Date(), orbitDirty: true, orbitZoom: 1,
@@ -787,6 +788,25 @@ const STAR_DATA = {"stars":[["32349",101.287,-16.716,-1.44,0.01,"Sirius","α","C
     orientAbsolute = false;
     if(orientFallbackTimer){ clearTimeout(orientFallbackTimer); orientFallbackTimer = null; }
   }
+  // 用设备姿态矩阵直接求相机基向量，保证天空方向、横滚与手机一致
+  function deviceBasis(heading, beta, gamma){
+    const a = norm360(360 - heading) * D2R;
+    const b = beta * D2R, g = gamma * D2R;
+    const ca = Math.cos(a), sa = Math.sin(a);
+    const cb = Math.cos(b), sb = Math.sin(b);
+    const cg = Math.cos(g), sg = Math.sin(g);
+    function rot(x, y, z){
+      const x1 = cg * x + sg * z;
+      const y1 = y;
+      const z1 = -sg * x + cg * z;
+      const x2 = x1;
+      const y2 = cb * y1 - sb * z1;
+      const z2 = sb * y1 + cb * z1;
+      return [ca * x2 - sa * y2, sa * x2 + ca * y2, z2];
+    }
+    return { f: rot(0, 0, -1), up: rot(0, 1, 0), right: rot(1, 0, 0) };
+  }
+
   function onOrient(e){
     // 已使用绝对方向时，忽略相对事件，避免两路数据互相覆盖
     if(orientAbsolute && e.type === 'deviceorientation' && typeof e.webkitCompassHeading !== 'number') return;
@@ -799,38 +819,56 @@ const STAR_DATA = {"stars":[["32349",101.287,-16.716,-1.44,0.01,"Sirius","α","C
     if(heading == null) return;
     const beta = (typeof e.beta === 'number') ? e.beta : 90;
     const gamma = (typeof e.gamma === 'number') ? e.gamma : 0;
-    const alt = clamp(beta - 90, -85, 86);
-    // 接近水平时指南针方向与横滚角都最不稳定
+    // 接近水平时指南针与横滚角都不可靠
     const flat = Math.abs(beta) < 15 || Math.abs(beta - 180) < 15;
     state.sensorOK = true;
-    // 首个事件直接对齐当前朝向，避免从旧角度缓慢扫过去
+
     if(!state.sensorAligned){
-      state.viewAz = norm360(heading + state.azOffset);
-      state.viewAlt = alt + state.altOffset;
-      state.roll = flat ? 0 : -gamma;
+      state.sensorHeading = heading;
+      state.sensorBeta = beta;
+      state.sensorGamma = gamma;
       state.sensorAligned = true;
-      state.dirty = true;
-      updateHeadingText();
-      return;
-    }
-    if(!flat){
-      const dAz = shortestDelta(state.viewAz, heading + state.azOffset);
-      const ad = Math.abs(dAz);
-      if(ad > 0.5){
-        const k = ad > 12 ? 0.32 : ad > 3 ? 0.16 : 0.05;
-        state.viewAz = norm360(state.viewAz + dAz * k);
+    } else {
+      if(!flat){
+        const dh = shortestDelta(state.sensorHeading, heading);
+        const ad = Math.abs(dh);
+        if(ad > 0.4){
+          const k = ad > 12 ? 0.35 : ad > 3 ? 0.18 : 0.06;
+          state.sensorHeading = norm360(state.sensorHeading + dh * k);
+        }
+      }
+      const db = beta - state.sensorBeta;
+      if(Math.abs(db) > 0.4){
+        const k = Math.abs(db) > 8 ? 0.35 : Math.abs(db) > 2 ? 0.18 : 0.07;
+        state.sensorBeta += db * k;
+      }
+      if(!flat){
+        const dg = gamma - state.sensorGamma;
+        if(Math.abs(dg) > 0.5){
+          const k = Math.abs(dg) > 10 ? 0.3 : Math.abs(dg) > 3 ? 0.15 : 0.06;
+          state.sensorGamma += dg * k;
+        }
       }
     }
-    const dAlt = (alt + state.altOffset) - state.viewAlt;
-    const aa = Math.abs(dAlt);
-    if(aa > 0.35){
-      const k = aa > 8 ? 0.32 : aa > 2 ? 0.15 : 0.06;
-      state.viewAlt += dAlt * k;
-    }
-    if(!flat){
-      const dRoll = (-gamma) - state.roll;
-      if(Math.abs(dRoll) > 0.4) state.roll += dRoll * 0.1;
-    }
+
+    const basis = deviceBasis(state.sensorHeading, state.sensorBeta, state.sensorGamma);
+    let alt = Math.asin(clamp(basis.f[2], -1, 1)) * R2D;
+    let az = norm360(Math.atan2(basis.f[0], basis.f[1]) * R2D);
+    if(flat){ az = state.sensorHeading; alt = -85; }
+    az = norm360(az + state.azOffset);
+    alt = alt + state.altOffset;
+    const altC = clamp(alt, -85, 85);
+
+    // 由设备“上方向”反推相机横滚角，使画面随手机滚转同步
+    const f = vec(az, altC);
+    const right0 = normalize(cross(f, [0, 0, 1]));
+    const up0 = cross(right0, f);
+    let roll = Math.atan2(-dot(right0, basis.up), dot(up0, basis.up)) * R2D;
+    if(flat) roll = 0;
+
+    state.viewAz = az;
+    state.viewAlt = altC;
+    state.roll = roll;
     state.dirty = true;
     updateHeadingText();
   }
@@ -874,10 +912,11 @@ const STAR_DATA = {"stars":[["32349",101.287,-16.716,-1.44,0.01,"Sirius","α","C
       state.azOffset = 0;
       state.altOffset = 0;
       state.pointing = true;
+      if(!state.ar) state.fov = Math.max(state.fov, 90);
       const btn = document.getElementById('btnPoint');
       btn.textContent = '指向中';
       btn.classList.add('on');
-      toast('将手机对准天空，缓慢转动；若方向漂移可画 8 字校准');
+      toast('手机竖起看到的是地平线，后仰即可看到更高天空；双指可缩放视野');
     }catch(err){
       stopOrient();
       toast('无法开启方向传感器');
@@ -1976,7 +2015,7 @@ const STAR_DATA = {"stars":[["32349",101.287,-16.716,-1.44,0.01,"Sirius","α","C
       document.getElementById('app').classList.add('ar');
       btn.textContent = 'AR 开启';
       btn.classList.add('on');
-      state.fov = 60;
+      state.fov = 72;
       if(!state.pointing) enablePointing();
       state.dirty = true;
       toast('AR 实景已开启，举起手机对准天空');
